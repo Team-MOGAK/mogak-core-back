@@ -48,7 +48,7 @@ test('실행 중인 API에 인증 헤더와 요청 바디를 넣어 핵심 사�
       ['GET', '/api/users/profile'],
       ['POST', '/api/modarats'],
       ['GET', '/api/modarats'],
-      ['PUT', '/api/modarats/101'],
+      ['PATCH', '/api/modarats/101'],
       ['POST', '/api/mogaks'],
       ['GET', '/api/modarats/101/mogaks'],
       ['POST', '/api/jogaks'],
@@ -76,6 +76,7 @@ test('실행 중인 API에 인증 헤더와 요청 바디를 넣어 핵심 사�
     title: '로컬 검증 모다랏',
     color: '#5B8DEF',
   });
+  assert.equal(required(received[5]).contentType, 'application/merge-patch+json');
   assert.deepEqual(JSON.parse(required(received[6]).body), {
     modaratId: 101,
     title: '로컬 검증 모각',

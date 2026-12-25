@@ -14,7 +14,9 @@ test('로컬 API 검증용 사용자와 활성 세션만 만들고 사용자 삭
       calls.push({ sql, values });
       if (sql.includes('INSERT INTO users')) {
         return {
-          rows: [{ id: calls.filter((call) => call.sql.includes('INSERT INTO users')).length }],
+          rows: [
+            { user_id: calls.filter((call) => call.sql.includes('INSERT INTO users')).length },
+          ],
         };
       }
       return { rows: [] };

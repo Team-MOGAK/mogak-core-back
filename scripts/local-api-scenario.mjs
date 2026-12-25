@@ -19,8 +19,8 @@ export async function runLocalApiScenario({
   });
   const modaratId = positiveId(createdModarat.id);
   await request('모다랏 목록 조회', 'GET', '/api/modarats');
-  await request('모다랏 수정', 'PUT', `/api/modarats/${modaratId}`, {
-    json: { title: '수정된 로컬 검증 모다랏', color: '#5B8DEF' },
+  await request('모다랏 수정', 'PATCH', `/api/modarats/${modaratId}`, {
+    mergePatch: { title: '수정된 로컬 검증 모다랏', color: '#5B8DEF' },
   });
 
   const mogak = await request('모각 생성', 'POST', '/api/mogaks', {
@@ -118,11 +118,13 @@ function createAuthenticatedRequest(baseUrl, accessToken, onStep) {
 
 function headersFor(options) {
   if (options.json !== undefined) return { 'content-type': 'application/json' };
+  if (options.mergePatch !== undefined) return { 'content-type': 'application/merge-patch+json' };
   return {};
 }
 
 function requestBody(options) {
   if (options.json !== undefined) return JSON.stringify(options.json);
+  if (options.mergePatch !== undefined) return JSON.stringify(options.mergePatch);
   if (options.form === undefined) return undefined;
   const form = new globalThis.FormData();
   for (const [key, value] of Object.entries(options.form)) form.set(key, value);
