@@ -52,7 +52,17 @@ type ScheduleRecord = Readonly<{
 
 type ExecutionResponse = ReturnType<typeof toExecutionResponse>;
 
+type ExecutionCommandResult = Readonly<{ created: boolean; execution: ExecutionResponse }>;
+
+type InFlightExecutionCommand = Readonly<{
+  status: JogakExecutionStatus;
+  promise: Promise<ExecutionCommandResult>;
+}>;
+
 export class JogaksService implements OwnedOccurrencePort {
+  /** 발생별로 가장 최근에 받은 실행 명령. 인스턴스 안에서만 공유하고 처리가 끝나면 지운다. */
+  private readonly inFlightCommands = new Map<string, InFlightExecutionCommand>();
+
   constructor(
     private readonly repository: MogakRepositoryPort,
     private readonly today: () => string = kstToday,
@@ -241,12 +251,36 @@ export class JogaksService implements OwnedOccurrencePort {
     }
   }
 
-  async commandExecution(
+  /**
+   * 같은 발생에 대한 명령을 도착 순서대로 처리한다. 가장 최근 명령과 상태가 같으면 그 결과를 공유한다.
+   * 인스턴스 간 중복은 DB unique 제약과 상태 조건 UPDATE가 처리한다.
+   */
+  commandExecution(
     userId: number,
     jogakId: number,
     scheduledDate: string,
     desiredStatus: JogakExecutionStatus,
-  ) {
+  ): Promise<ExecutionCommandResult> {
+    const key = `${userId}:${executionKey(jogakId, scheduledDate)}`;
+    const previous = this.inFlightCommands.get(key);
+    if (previous?.status === desiredStatus) return previous.promise;
+
+    const run = () => this.executeCommand(userId, jogakId, scheduledDate, desiredStatus);
+    const promise = (previous === undefined ? run() : previous.promise.then(run, run)).finally(
+      () => {
+        if (this.inFlightCommands.get(key)?.promise === promise) this.inFlightCommands.delete(key);
+      },
+    );
+    this.inFlightCommands.set(key, { status: desiredStatus, promise });
+    return promise;
+  }
+
+  private async executeCommand(
+    userId: number,
+    jogakId: number,
+    scheduledDate: string,
+    desiredStatus: JogakExecutionStatus,
+  ): Promise<ExecutionCommandResult> {
     if (!isDateOnly(scheduledDate)) throw new DomainException(DomainErrorCode.INVALID_TARGET_DATE);
     const jogak = await this.repository.findOwnedJogak(userId, jogakId);
     if (jogak === null) throw new DomainException(DomainErrorCode.JOGAK_NOT_FOUND);
@@ -256,6 +290,14 @@ export class JogaksService implements OwnedOccurrencePort {
       throw new DomainException(DomainErrorCode.INVALID_TARGET_DATE);
     }
     const isRoutine = occurrenceSchedule.schedule.scheduleType === 'WEEKLY';
+
+    const recorded = await this.repository.findExecution(jogakId, scheduledDate);
+    if (recorded !== null) {
+      return {
+        created: false,
+        execution: await this.transitionExisting(recorded, desiredStatus, jogak, isRoutine, true),
+      };
+    }
 
     const inserted = await this.repository.insertExecution({
       jogakId,
