@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, count, eq, gte, inArray, isNull, lte, or } from 'drizzle-orm';
+import { and, asc, count, eq, gte, inArray, isNull, lte, or } from 'drizzle-orm';
 import { InjectPinoLogger } from 'nestjs-pino';
 import type { PinoLogger } from 'nestjs-pino';
 import { DomainErrorCode, DomainException } from '@core/common/error/domainException';
@@ -99,7 +99,8 @@ export class MogakRepository implements MogakRepositoryPort {
     const rows = await this.db
       .select({ id: modarats.id, title: modarats.title, color: modarats.color })
       .from(modarats)
-      .where(eq(modarats.userId, userId));
+      .where(eq(modarats.userId, userId))
+      .orderBy(asc(modarats.id));
     return rows;
   }
 
@@ -217,7 +218,8 @@ export class MogakRepository implements MogakRepositoryPort {
       .from(mogaks)
       .innerJoin(modarats, eq(mogaks.modaratId, modarats.id))
       .leftJoin(mogakCategories, eq(mogaks.categoryId, mogakCategories.id))
-      .where(and(eq(mogaks.modaratId, modaratId), eq(modarats.userId, userId)));
+      .where(and(eq(mogaks.modaratId, modaratId), eq(modarats.userId, userId)))
+      .orderBy(asc(mogaks.id));
     return rows;
   }
 

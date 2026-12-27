@@ -1,4 +1,5 @@
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { union } from 'drizzle-orm/pg-core';
 
 import type { Database } from '@infra/database/database.provider';
 import {
@@ -184,10 +185,14 @@ export function withdrawalOwnedPostIds(tx: Pick<Database, 'select'>, userId: num
     .innerJoin(mogaks, eq(jogaks.mogakId, mogaks.id))
     .innerJoin(modarats, eq(mogaks.modaratId, modarats.id))
     .where(eq(modarats.userId, userId));
-  return tx
-    .select({ id: posts.id })
-    .from(posts)
-    .where(or(eq(posts.authorId, userId), inArray(posts.jogakExecutionId, ownedExecutionIds)));
+  // OR로 묶으면 post 전체를 스캔하므로, 조건별로 인덱스를 타도록 UNION으로 합친다.
+  return union(
+    tx.select({ id: posts.id }).from(posts).where(eq(posts.authorId, userId)),
+    tx
+      .select({ id: posts.id })
+      .from(posts)
+      .where(inArray(posts.jogakExecutionId, ownedExecutionIds)),
+  );
 }
 
 /** Every post whose row must be locked before removing a user's leaf relations. */
@@ -201,16 +206,7 @@ export function withdrawalTargetPostIds(tx: Pick<Database, 'select'>, userId: nu
     .select({ id: postLikes.postId })
     .from(postLikes)
     .where(eq(postLikes.userId, userId));
-  return tx
-    .select({ id: posts.id })
-    .from(posts)
-    .where(
-      or(
-        inArray(posts.id, ownedPostIds),
-        inArray(posts.id, commentedPostIds),
-        inArray(posts.id, likedPostIds),
-      ),
-    );
+  return union(ownedPostIds, commentedPostIds, likedPostIds);
 }
 
 function cteCompleted(cte: { getSQL(): ReturnType<typeof sql> }) {

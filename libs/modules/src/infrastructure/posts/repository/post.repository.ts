@@ -311,7 +311,8 @@ export class PostRepository implements PostRepositoryPort {
       .from(postComments)
       .innerJoin(users, eq(postComments.authorId, users.id))
       .leftJoin(jobs, eq(users.jobId, jobs.id))
-      .where(eq(postComments.postId, postId));
+      .where(eq(postComments.postId, postId))
+      .orderBy(asc(postComments.id));
     return rows.map(toPostCommentResult);
   }
 
