@@ -3,6 +3,10 @@ import { MogakException } from '@core/mogaks/domain/exception/mogak.exception';
 import { jest } from '@jest/globals';
 import { testMock } from '../../testMock';
 import type { MogakRepositoryPort } from '@core/mogaks/application/port/mogak.repository.port';
+import type {
+  ExecutionResult,
+  OccurrenceScheduleResult,
+} from '@core/mogaks/application/type/jogak.result';
 import { JogaksService } from '@core/mogaks/application/service/jogaks.service';
 
 function repository(): MogakRepositoryPort {
@@ -16,7 +20,7 @@ function repository(): MogakRepositoryPort {
     listExecutionsForJogaks: testMock(),
     listSuccessCounts: testMock(),
     insertExecution: testMock(),
-    findExecution: testMock(),
+    findExecution: testMock().mockResolvedValue(null),
     updateExecutionStatus: testMock(),
     patchOwnedJogak: testMock(),
     deleteOwnedJogak: testMock(),
@@ -43,6 +47,134 @@ const ownedJogak = {
   categoryName: '자격증',
   customCategoryName: null,
 };
+
+const thursdaySchedule: OccurrenceScheduleResult = {
+  scheduleId: 5,
+  jogakId: 11,
+  mogakId: 3,
+  modaratId: 1,
+  mogakTitle: '여름 목표',
+  jogakTitle: '문제 풀이',
+  color: 'blue',
+  categoryCode: 'CERTIFICATION',
+  categoryName: '자격증',
+  customCategoryName: null,
+  scheduleType: 'WEEKLY',
+  effectiveFrom: '2026-07-20',
+  effectiveTo: null,
+  weekday: 'THURSDAY',
+};
+
+/** 실행 한 건의 상태를 기억해 연속 명령의 최종 상태를 확인할 수 있는 저장소. */
+function statefulRepository() {
+  const mogaks = repository();
+  const state: { execution: ExecutionResult | null } = { execution: null };
+  jest.mocked(mogaks.findOwnedJogak).mockResolvedValue(ownedJogak);
+  jest.mocked(mogaks.listOccurrenceScheduleRows).mockResolvedValue([thursdaySchedule]);
+  jest.mocked(mogaks.findExecution).mockImplementation(async () => state.execution);
+  jest.mocked(mogaks.insertExecution).mockImplementation(async (input) => {
+    if (state.execution !== null) return null;
+    state.execution = { id: 19, ...input };
+    return state.execution;
+  });
+  jest.mocked(mogaks.updateExecutionStatus).mockImplementation(async (input) => {
+    if (state.execution?.status !== input.currentStatus) return null;
+    state.execution = { ...state.execution, status: input.desiredStatus };
+    return state.execution;
+  });
+  return { mogaks, state };
+}
+
+describe('조각 실행 명령 멱등성', () => {
+  const date = '2026-07-23';
+
+  it('처리 중인 같은 상태의 명령은 한 번만 실행하고 결과를 공유한다', async () => {
+    const { mogaks } = statefulRepository();
+    const service = new JogaksService(mogaks, () => date);
+
+    const results = await Promise.all([
+      service.commandExecution(7, 11, date, 'SUCCESS'),
+      service.commandExecution(7, 11, date, 'SUCCESS'),
+      service.commandExecution(7, 11, date, 'SUCCESS'),
+    ]);
+
+    expect(results.map(({ execution }) => execution.status)).toEqual([
+      'SUCCESS',
+      'SUCCESS',
+      'SUCCESS',
+    ]);
+    expect(mogaks.findOwnedJogak).toHaveBeenCalledTimes(1);
+    expect(mogaks.insertExecution).toHaveBeenCalledTimes(1);
+  });
+
+  it('상태가 번갈아 들어오면 도착 순서대로 처리해 마지막 상태를 남긴다', async () => {
+    const { mogaks, state } = statefulRepository();
+    const service = new JogaksService(mogaks, () => date);
+
+    const results = await Promise.all([
+      service.commandExecution(7, 11, date, 'SUCCESS'),
+      service.commandExecution(7, 11, date, 'FAIL'),
+      service.commandExecution(7, 11, date, 'SUCCESS'),
+    ]);
+
+    expect(results.map(({ execution }) => execution.status)).toEqual([
+      'SUCCESS',
+      'FAIL',
+      'SUCCESS',
+    ]);
+    expect(mogaks.updateExecutionStatus).toHaveBeenCalledTimes(2);
+    expect(state.execution?.status).toBe('SUCCESS');
+  });
+
+  it('이미 같은 상태로 끝난 실행은 쓰기 없이 반환한다', async () => {
+    const { mogaks } = statefulRepository();
+    const service = new JogaksService(mogaks, () => date);
+    await service.commandExecution(7, 11, date, 'SUCCESS');
+
+    await expect(service.commandExecution(7, 11, date, 'SUCCESS')).resolves.toMatchObject({
+      created: false,
+      execution: { status: 'SUCCESS' },
+    });
+    expect(mogaks.insertExecution).toHaveBeenCalledTimes(1);
+    expect(mogaks.updateExecutionStatus).not.toHaveBeenCalled();
+  });
+
+  it('앞 명령이 실패해도 다음 명령을 막지 않고 실패 결과를 남기지 않는다', async () => {
+    const { mogaks } = statefulRepository();
+    jest.mocked(mogaks.findOwnedJogak).mockRejectedValueOnce(new Error('일시 오류'));
+    const service = new JogaksService(mogaks, () => date);
+
+    const [failed, next] = await Promise.allSettled([
+      service.commandExecution(7, 11, date, 'SUCCESS'),
+      service.commandExecution(7, 11, date, 'FAIL'),
+    ]);
+
+    expect(failed.status).toBe('rejected');
+    expect(next).toMatchObject({ status: 'fulfilled', value: { execution: { status: 'FAIL' } } });
+    await expect(service.commandExecution(7, 11, date, 'SUCCESS')).resolves.toMatchObject({
+      execution: { status: 'SUCCESS' },
+    });
+  });
+
+  it('다른 사용자의 명령은 결과를 공유하지 않고 소유권을 따로 확인한다', async () => {
+    const { mogaks } = statefulRepository();
+    jest
+      .mocked(mogaks.findOwnedJogak)
+      .mockImplementation(async (userId) => (userId === 7 ? ownedJogak : null));
+    const service = new JogaksService(mogaks, () => date);
+
+    const [owner, stranger] = await Promise.allSettled([
+      service.commandExecution(7, 11, date, 'SUCCESS'),
+      service.commandExecution(8, 11, date, 'SUCCESS'),
+    ]);
+
+    expect(owner.status).toBe('fulfilled');
+    expect(stranger).toMatchObject({
+      status: 'rejected',
+      reason: { code: DomainErrorCode.JOGAK_NOT_FOUND },
+    });
+  });
+});
 
 describe('조각 서비스', () => {
   it('일간 조각 행 대신 검증된 일정으로 주간 조각을 생성한다', async () => {
@@ -272,7 +404,7 @@ describe('조각 서비스', () => {
       },
     ]);
     jest.mocked(mogaks.insertExecution).mockResolvedValue(null);
-    jest.mocked(mogaks.findExecution).mockResolvedValue({
+    jest.mocked(mogaks.findExecution).mockResolvedValueOnce(null).mockResolvedValue({
       id: 19,
       jogakId: 11,
       scheduledDate: '2026-07-23',

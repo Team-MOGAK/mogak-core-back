@@ -97,6 +97,33 @@ describe('모각 PostgreSQL 통합', () => {
     );
   });
 
+  it('인스턴스가 달라도 같은 실행 명령을 동시에 처리하면 하나만 저장한다', async () => {
+    const fixture = await createJogakFixture({
+      scheduleType: 'ONCE',
+      effectiveFrom: '2026-07-23',
+    });
+    const instances = Array.from(
+      { length: 2 },
+      () =>
+        new JogaksService(
+          new MogakRepository(db as unknown as Database, pinoLoggerStub()),
+          () => '2026-07-23',
+        ),
+    );
+
+    const results = await Promise.all(
+      instances.map((service) =>
+        service.commandExecution(fixture.userId, fixture.jogakId, '2026-07-23', 'SUCCESS'),
+      ),
+    );
+
+    expect(results.map(({ execution }) => execution.status)).toEqual(['SUCCESS', 'SUCCESS']);
+    expect(results.filter(({ created }) => created)).toHaveLength(1);
+    await expect(rowCount(jogakExecutions, jogakExecutions.jogakId, fixture.jogakId)).resolves.toBe(
+      1,
+    );
+  });
+
   it('일곱 개 모각에서 동시 생성해도 여덟 개 상한을 넘기지 않는다', async () => {
     const fixture = await createJogakFixture();
     await db.insert(mogaks).values(
